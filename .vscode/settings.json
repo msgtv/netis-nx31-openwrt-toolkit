@@ -1,0 +1,6 @@
+{
+  "files.autoGuessEncoding": false,
+  "[bat]": {
+    "files.encoding": "cp866"
+  }
+}

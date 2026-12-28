@@ -1,0 +1,19 @@
+# Windows / Explorer
+Thumbs.db
+desktop.ini
+Desktop.ini
+
+# Runtime backups and diagnostics
+src/Backup/*
+*.raw
+*.tmp
+*.dpapi
+
+# Logs
+*.log
+src/tftpd/tftpd.log
+
+# Local PowerShell / editor overrides
+*.local.ps1
+.vscode/*
+!.vscode/settings.json
