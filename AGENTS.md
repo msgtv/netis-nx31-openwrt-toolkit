@@ -5,7 +5,6 @@ Project name: `netis-nx31-openwrt-toolkit`. Windows 11 batch/PowerShell toolkit 
 
 Project layout:
 - Root `netis_nx31.bat` is the single entrypoint with the interactive menu.
-- Root `netis_nx31_full_setup.bat` is a compatibility wrapper that delegates to `netis_nx31.bat full`.
 - Root `config.bat` contains only user-facing settings. Secrets are never stored there.
 - `config/defaults.bat` contains defaults and technical constants. `config/config.internal.bat` computes derived values and internal paths.
 - `modules/` contains workflow modules grouped by function: `common`, `network`, `backup`, `firmware`, `system`, `diagnostics`.
