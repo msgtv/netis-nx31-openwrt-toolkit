@@ -3,7 +3,13 @@ Thumbs.db
 desktop.ini
 Desktop.ini
 
-# Runtime backups and diagnostics
+# Runtime backups, logs and temporary files
+backups/*
+!backups/.gitkeep
+logs/*
+!logs/.gitkeep
+temp/*
+!temp/.gitkeep
 src/Backup/*
 *.raw
 *.tmp
@@ -11,7 +17,7 @@ src/Backup/*
 
 # Logs
 *.log
-src/tftpd/tftpd.log
+resources/tftpd/tftpd.log
 
 # Local PowerShell / editor overrides
 *.local.ps1

@@ -32,20 +32,22 @@
 #   admin password from the DPAPI secret file in NETIS_SECRET_FILE. Exit 0 only
 #   after verified success.
 #
-#   SetLan applies CFG_LAN_IP, CFG_LAN_MASK, CFG_LAN_PREFIX, CFG_DHCP_ENABLED
-#   and the DHCP pool from CFG_QUICK_DHCP_START/END via lan_config_set. The
+#   SetLan applies CFG_PREFLASH_LAN_IP, CFG_PREFLASH_LAN_MASK,
+#   CFG_PREFLASH_LAN_PREFIX, CFG_PREFLASH_DHCP_ENABLED and the DHCP pool from
+#   CFG_PREFLASH_DHCP_START/END via lan_config_set. The
 #   captured API does not accept dhcp_leasetime or dhcp_dns in lan_config_set;
 #   the router updates DNS itself and returns the default lease time. External
-#   batch scripts wait for link, renew DHCP, verify CFG_LAN_IP and check SSH.
+#   batch scripts wait for link, renew DHCP, verify CFG_PREFLASH_LAN_IP and check SSH.
 #
 # Available environment inherited from the batch scripts:
 #   NET_ROUTER_IP, NET_IPV4, NET_MASK, NET_PREFIX, NET_GATEWAY, NET_DHCP
 #   NET_IF_INDEX, NET_ADAPTER_NAME
-#   CFG_QUICK_* values
-#   CFG_LAN_* and CFG_DHCP_ENABLED values
+#   CFG_QUICK_WIFI_SSID (alias CFG_WIFI_SSID), CFG_QUICK_ROUTER_MODE
+#   CFG_PREFLASH_LAN_*, CFG_PREFLASH_DHCP_* values
 #   CFG_API_READY, CFG_API_MODULE
 #   CFG_HTTP_CONNECT_TIMEOUT, CFG_ROUTER_READY_TIMEOUT
 #   NETIS_SECRET_FILE - path to a DPAPI-encrypted admin password.
+#   NETIS_WIFI_SECRET_FILE - path to a DPAPI-encrypted Wi-Fi password.
 #
 # Exit codes:
 #   0 - action completed and verified (or Check confirmed readiness)
@@ -58,19 +60,32 @@ $UbusSessionId = '00000000000000000000000000000000'
 $LoginAesIv = 'poiewjhw49q35j4n'
 $script:RpcId = 0
 
+function Add-ApiLog {
+    param([string]$Level, [string]$Message)
+    $log = [Environment]::GetEnvironmentVariable('NX_SESSION_LOG')
+    if ([string]::IsNullOrWhiteSpace($log)) { return }
+    try {
+        $line = ('{0} [{1}] {2}{3}' -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $Level, $Message, [Environment]::NewLine)
+        [System.IO.File]::AppendAllText($log, $line, [System.Text.Encoding]::GetEncoding(866))
+    } catch { }
+}
+
 function Write-ApiError {
     param([Parameter(Mandatory = $true)][string]$Message)
     Write-Host ('[ERROR] ' + $Message) -ForegroundColor Red
+    Add-ApiLog 'ERROR' $Message
 }
 
 function Write-ApiInfo {
     param([Parameter(Mandatory = $true)][string]$Message)
     Write-Host ('[INFO] ' + $Message) -ForegroundColor Cyan
+    Add-ApiLog 'INFO' $Message
 }
 
 function Write-ApiWarning {
     param([Parameter(Mandatory = $true)][string]$Message)
     Write-Host ('[WARNING] ' + $Message) -ForegroundColor Yellow
+    Add-ApiLog 'WARNING' $Message
 }
 
 function Get-RequiredEnv {
@@ -145,24 +160,24 @@ function Read-AdminPassword {
 }
 
 function Get-SetLanSettings {
-    $lanIp = Get-RequiredEnv -Name 'CFG_LAN_IP'
-    $lanMask = Get-RequiredEnv -Name 'CFG_LAN_MASK'
-    $prefixRaw = Get-RequiredEnv -Name 'CFG_LAN_PREFIX'
-    $dhcpEnabledRaw = Get-RequiredEnv -Name 'CFG_DHCP_ENABLED'
-    $dhcpStartIp = Get-RequiredEnv -Name 'CFG_QUICK_DHCP_START'
-    $dhcpEndIp = Get-RequiredEnv -Name 'CFG_QUICK_DHCP_END'
-    $leaseRaw = Get-RequiredEnv -Name 'CFG_QUICK_DHCP_LEASE_MIN'
+    $lanIp = Get-RequiredEnv -Name 'CFG_PREFLASH_LAN_IP'
+    $lanMask = Get-RequiredEnv -Name 'CFG_PREFLASH_LAN_MASK'
+    $prefixRaw = Get-RequiredEnv -Name 'CFG_PREFLASH_LAN_PREFIX'
+    $dhcpEnabledRaw = Get-RequiredEnv -Name 'CFG_PREFLASH_DHCP_ENABLED'
+    $dhcpStartIp = Get-RequiredEnv -Name 'CFG_PREFLASH_DHCP_START'
+    $dhcpEndIp = Get-RequiredEnv -Name 'CFG_PREFLASH_DHCP_END'
+    $leaseRaw = Get-RequiredEnv -Name 'CFG_PREFLASH_DHCP_LEASE_MIN'
 
     $prefix = 0
     if (-not [int]::TryParse($prefixRaw, [ref]$prefix) -or $prefix -lt 0 -or $prefix -gt 32) {
-        throw 'CFG_LAN_PREFIX должен быть числом от 0 до 32.'
+        throw 'CFG_PREFLASH_LAN_PREFIX должен быть числом от 0 до 32.'
     }
     if ($dhcpEnabledRaw -ne '0' -and $dhcpEnabledRaw -ne '1') {
-        throw 'CFG_DHCP_ENABLED должен быть 0 или 1.'
+        throw 'CFG_PREFLASH_DHCP_ENABLED должен быть 0 или 1.'
     }
     $leaseMin = 0
     if (-not [int]::TryParse($leaseRaw, [ref]$leaseMin) -or $leaseMin -le 0) {
-        throw 'CFG_QUICK_DHCP_LEASE_MIN должен быть положительным числом минут.'
+        throw 'CFG_PREFLASH_DHCP_LEASE_MIN должен быть положительным числом минут.'
     }
 
     $lanNumber = ConvertTo-IPv4Number -Address $lanIp
@@ -173,18 +188,18 @@ function Get-SetLanSettings {
         $prefixMask = (([uint64]4294967295) -shl (32 - $prefix)) -band [uint64]4294967295
     }
     if ($maskNumber -ne $prefixMask) {
-        throw 'CFG_LAN_MASK не соответствует CFG_LAN_PREFIX.'
+        throw 'CFG_PREFLASH_LAN_MASK не соответствует CFG_PREFLASH_LAN_PREFIX.'
     }
     $network = $lanNumber -band $prefixMask
     $broadcast = $network -bor (([uint64]4294967295) -bxor $prefixMask)
     if ($prefix -le 30 -and ($lanNumber -eq $network -or $lanNumber -eq $broadcast)) {
-        throw 'CFG_LAN_IP не может быть адресом сети или широковещательным адресом.'
+        throw 'CFG_PREFLASH_LAN_IP не может быть адресом сети или широковещательным адресом.'
     }
 
     $startNumber = ConvertTo-IPv4Number -Address $dhcpStartIp
     $endNumber = ConvertTo-IPv4Number -Address $dhcpEndIp
     if ($startNumber -gt $endNumber) {
-        throw 'CFG_QUICK_DHCP_START больше CFG_QUICK_DHCP_END.'
+        throw 'CFG_PREFLASH_DHCP_START больше CFG_PREFLASH_DHCP_END.'
     }
     if (($startNumber -band $prefixMask) -ne $network -or ($endNumber -band $prefixMask) -ne $network) {
         throw 'Диапазон DHCP не входит в целевую LAN-подсеть.'
@@ -219,7 +234,8 @@ function Test-ApiConfiguration {
     $null = ConvertTo-IPv4Number -Address $routerIp
     $secretFile = Get-RequiredEnv -Name 'NETIS_SECRET_FILE'
     $null = Get-RequiredEnv -Name 'CFG_QUICK_WIFI_SSID'
-    $null = Get-RequiredEnv -Name 'CFG_QUICK_WIFI_PASSWORD'
+    $wifiSecretFile = Get-RequiredEnv -Name 'NETIS_WIFI_SECRET_FILE'
+    $null = Read-AdminPassword -SecretFile $wifiSecretFile
     $routerMode = Get-RequiredEnv -Name 'CFG_QUICK_ROUTER_MODE'
     if (-not [string]::Equals($routerMode, 'router', [System.StringComparison]::OrdinalIgnoreCase)) {
         throw ("Режим '{0}' не поддерживается захваченной последовательностью Quick Setup." -f $routerMode)
@@ -609,7 +625,8 @@ try {
 
     if ($Action -eq 'QuickSetup') {
         $wifiSsid = Get-RequiredEnv -Name 'CFG_QUICK_WIFI_SSID'
-        $wifiPassword = Get-RequiredEnv -Name 'CFG_QUICK_WIFI_PASSWORD'
+        $wifiSecretFile = Get-RequiredEnv -Name 'NETIS_WIFI_SECRET_FILE'
+        $wifiPassword = Read-AdminPassword -SecretFile $wifiSecretFile
         $routerMode = Get-RequiredEnv -Name 'CFG_QUICK_ROUTER_MODE'
         if (-not [string]::Equals($routerMode, 'router', [System.StringComparison]::OrdinalIgnoreCase)) {
             throw ("Режим '{0}' не поддерживается захваченной последовательностью Quick Setup." -f $routerMode)
