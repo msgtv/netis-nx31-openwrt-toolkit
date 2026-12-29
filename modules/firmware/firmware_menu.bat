@@ -54,7 +54,17 @@ call "%NX_MODULES_DIR%\common\validation.bat" require-nonempty "%CFG_DATA_DIR%\%
 if errorlevel 1 goto :fail
 call "%NX_MODULES_DIR%\common\validation.bat" require-nonempty "%CFG_DATA_DIR%\%CFG_INITRAMFS_FILE%" "initramfs recovery"
 if errorlevel 1 goto :fail
-call "%NX_MODULES_DIR%\common\console.bat" SUCCESS "Все файлы прошивки найдены и не пусты."
+set "SYSUP_NAME_CHECK=%CFG_SYSUPGRADE_FILE:netis_nx31=%"
+if /i "%SYSUP_NAME_CHECK%"=="%CFG_SYSUPGRADE_FILE%" (
+    call "%NX_MODULES_DIR%\common\console.bat" ERROR "Имя sysupgrade-образа не содержит netis_nx31. Прошивка остановлена."
+    goto :fail
+)
+set "INITRAMFS_NAME_CHECK=%CFG_INITRAMFS_FILE:netis_nx31=%"
+if /i "%INITRAMFS_NAME_CHECK%"=="%CFG_INITRAMFS_FILE%" (
+    call "%NX_MODULES_DIR%\common\console.bat" ERROR "Имя initramfs-образа не содержит netis_nx31. Прошивка остановлена."
+    goto :fail
+)
+call "%NX_MODULES_DIR%\common\console.bat" SUCCESS "Все файлы прошивки найдены, не пусты и соответствуют Netis NX31."
 
 call "%NX_ROOT_DIR%\modules\backup\verify_backup.bat" latest
 if errorlevel 1 (

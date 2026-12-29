@@ -95,7 +95,15 @@ if errorlevel 1 (
     goto :create_fail
 )
 
-set "BAK_SESSION_NAME=Netis_NX31_%NX_RUN_DATE%_%NX_RUN_FILE_TIME%"
+set "BAK_TS_DATE="
+set "BAK_TS_TIME="
+for /f "tokens=1,2" %%A in ('powershell -NoProfile -ExecutionPolicy Bypass -Command "$d=Get-Date; [Console]::Out.WriteLine($d.ToString('yyyy-MM-dd')+' '+$d.ToString('HH-mm-ss'))" 2^>nul') do (
+    set "BAK_TS_DATE=%%A"
+    set "BAK_TS_TIME=%%B"
+)
+if not defined BAK_TS_DATE set "BAK_TS_DATE=%NX_RUN_DATE%"
+if not defined BAK_TS_TIME set "BAK_TS_TIME=%NX_RUN_FILE_TIME%"
+set "BAK_SESSION_NAME=Netis_NX31_%BAK_TS_DATE%_%BAK_TS_TIME%"
 set "BAK_SESSION_DIR=%CFG_BACKUP_DIR%\%BAK_SESSION_NAME%"
 if exist "%BAK_SESSION_DIR%" set "BAK_SESSION_DIR=%CFG_BACKUP_DIR%\%BAK_SESSION_NAME%_%RANDOM%"
 if not exist "%CFG_BACKUP_DIR%" mkdir "%CFG_BACKUP_DIR%" >nul 2>&1

@@ -290,7 +290,16 @@ try {
     }
 
     if ($Action -eq 'verify') {
-        if (Test-BackupDirectory -Directory $Dir -RequireArchive) {
+        $legacyDir = [Environment]::GetEnvironmentVariable('CFG_LEGACY_BACKUP_DIR')
+        $requireArchive = $true
+        if ($legacyDir) {
+            $normalizedDir = $Dir.TrimEnd('\', '/')
+            $normalizedLegacy = $legacyDir.TrimEnd('\', '/')
+            if ([string]::Equals($normalizedDir, $normalizedLegacy, [System.StringComparison]::OrdinalIgnoreCase)) {
+                $requireArchive = $false
+            }
+        }
+        if (Test-BackupDirectory -Directory $Dir -RequireArchive:$requireArchive) {
             Write-Host ('[OK] Резервная копия проверена: {0}' -f $Dir) -ForegroundColor Green
             exit 0
         }
