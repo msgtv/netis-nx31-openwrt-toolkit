@@ -1,49 +1,62 @@
 # AGENTS.md
 
 ## Repo purpose
-Project name: `netis-nx31-openwrt-toolkit`. Windows 11 batch/PowerShell toolkit for Netis NX31: stock -> OpenWrt 25.12.5 plus automatic post-flash OpenWrt setup.
+Project name: `netis-nx31-openwrt-toolkit`. Windows 11 batch/PowerShell toolkit for Netis NX31: stock firmware -> OpenWrt 25.12.5 plus automatic post-flash OpenWrt setup.
 
 Project layout:
-- Root `netis_nx31_full_setup.bat` is the only entrypoint; it checks elevation, loads `config.bat`, prompts for credentials/settings and runs the OpenWrt chain from `src/`.
-- Root `config.bat` holds all editable non-secret settings for the single OpenWrt profile.
-- `src/` contains all workflow scripts and resources: `Data/`, `OpenSSH/`, `tftpd/`, `Backup/`, `api/`, `README.md`, `.bat`/`.ps1` modules. There is no `config.bat` inside `src/`.
-- Scripts use `BASE_DIR` for the `src/` folder and derive `ROOT_DIR` for the root `config.bat`.
+- Root `netis_nx31.bat` is the single entrypoint with the interactive menu.
+- Root `netis_nx31_full_setup.bat` is a compatibility wrapper that delegates to `netis_nx31.bat full`.
+- Root `config.bat` contains only user-facing settings. Secrets are never stored there.
+- `config/defaults.bat` contains defaults and technical constants. `config/config.internal.bat` computes derived values and internal paths.
+- `modules/` contains workflow modules grouped by function: `common`, `network`, `backup`, `firmware`, `system`, `diagnostics`.
+- `resources/` contains `Data/`, `OpenSSH/`, `tftpd/`, `api/`, and API documentation. `tftpd/` and `Data/` must remain siblings under `resources/` because `tftpd32.ini` uses relative paths `.\Data` and `.\tftpd\` with working directory `resources/`.
+- `backups/`, `logs/`, `logs/sessions/`, `temp/` are runtime directories created by `modules/common/init.bat`.
 
 ## Architecture
-- Root `netis_nx31_full_setup.bat` is a merged entrypoint: elevation check, `ROOT_DIR`/`BASE_DIR` setup, `config.bat` load, file checks, admin password prompt, consent prompt (`Выполнить автоматическую первоначальную настройку роутера? [Y/N]`), Wi-Fi/VLESS prompt (`wifi_name`, `wifi_pass`, `sub_link`), ordered chain with confirmation prompts, and DPAPI cleanup at completion/abort.
-- Admin password handling: `src/credentials.ps1 -Mode prompt` uses masked input with non-empty/confirmation loop and DPAPI encryption to a per-user file whose path is stored in `NETIS_SECRET_FILE`. `src/sshpass.bat` decrypts to an ACL-restricted temporary file for `sshpass -f` and deletes it. The password is never stored in `config.bat`, logs, console output, or command history. `netis_nx31_full_setup.bat` clears the DPAPI file at chain end/abort.
-- Post-flash Wi-Fi/VLESS settings are prompted at the start of `netis_nx31_full_setup.bat` via `src/openwrt_postflash_secrets.ps1`: `wifi_name` and `sub_link` use visible `Read-Host` input with paste support, `wifi_pass` uses hidden `-AsSecureString`. Values are stored only in a temporary DPAPI file whose path is in `NETIS_POSTFLASH_SECRET_FILE`, and cleared at completion/abort. Values are passed to the router through SSH stdin, not command-line arguments or logs; updater output is sanitized before display.
-- `src/add_ip.bat` implements the decision tree after password and consent: `network_detect.bat` -> check target LAN IP `192.168.1.1` in `192.168.1.0/24` -> real SSH auth via `ssh_check.bat` with saved password -> if both pass skip Quick Setup/LAN -> else if consent `N` stop with clear error without API call -> else if consent `Y` run `initial_setup.bat` (API `Check` + `QuickSetup`) -> `network_reconfigure.bat` (API `Check` + `SetLan`, link wait, DHCP renew/subnet/router checks, SSH auth) -> `net.ps1` static IP/verification -> router reachability and SSH auth check. Batch files use CP866 (`chcp 866`); all modules keep the console code page at 866 and never restore an arbitrary previous page. `sshpass.bat` restores 866 immediately after `sshpass.exe` (which switches the console to 65001), and `console.bat` enforces 866 before output.
-- `src/ssh_check.bat` verifies real SSH authentication (not just TCP port 22) using `sshpass` + `ssh ... "exit 0"` with `CFG_SSH_USER`, `CFG_SSH_PORT`, `CFG_SSH_OPTS` and the DPAPI-stored password; quick mode uses `CFG_MAX_RETRIES`, wait mode uses `CFG_SSH_WAIT_RETRIES`/`CFG_POLL_INTERVAL`.
-- `src/net.ps1` implements Ethernet detection (PowerShell `Get-NetAdapter`/`Get-NetIPConfiguration`/IP cmdlets, localized filtering excluding Wi-Fi/Bluetooth/VPN/virtual adapters, user selection when multiple candidates, `netsh`/route fallback), DHCP reset/renew/check, static IP/DNS set/verify, link wait, subnet comparison, router/web reachability. No WMIC dependency.
-- `src/api/router_api.ps1` implements actions `Check`, `QuickSetup` and `SetLan` for the captured Netis NX31 web API; admin password is read only from DPAPI, session id stays in memory and is never logged. Explicit readiness: `CFG_API_READY=1` (default `0`) + module exists + `-Action Check` returns `0`. Batch callers stop the chain on code `3` with warning `Автоматическая настройка роутера недоступна: Reverse API не реализован или не настроен.` before LAN changes, static IP changes, and all flashing operations; other API errors print diagnostics without secrets and stop. With consent `N`, API is never called; only an already-target LAN+SSH router proceeds.
-- `src/openwrt_postflash.bat` and `src/openwrt_postflash.ps1` run after `sysupgrade`:
-  - reset PC adapter to automatic DHCP (`net.ps1 -Mode reset-dhcp`) and wait for gateway;
-  - connect to gateway via SSH `root` without password (`BatchMode=yes`, no `sshpass`);
-  - set LAN `192.168.112.1/24` (configurable `CFG_POSTFLASH_*`), renew PC DHCP, reconnect SSH;
-  - show prompt to connect router to internet, verify internet;
-  - install `luci-i18n-base-ru`;
-  - configure Wi-Fi 2.4/5 GHz with `sae-mixed` and SSID suffix `-5G`;
-  - install podkop, apply UCI settings (list options via `uci add_list`), write `/root/sub_link` with mode 600, run subscription updater;
-  - configure dnsmasq (`uci commit dhcp` before restart);
-  - at the very end set `root` password to `root` and verify passwordless SSH is closed.
-- `CFG_QUICK_*`, `CFG_DHCP_ENABLED`, `CFG_API_READY`, `CFG_API_MODULE` are validated and used by the API/postflash flow; `CFG_WORKFLOW` is displayed as metadata. Timeouts/retries live in `CFG_*_TIMEOUT`, `CFG_POLL_INTERVAL`, `CFG_SSH_WAIT_RETRIES`, and `CFG_MAX_RETRIES`.
+- `modules/common/init.bat` is the single initialization path: root paths, admin check, console, defaults -> user config -> internal config, logging, validation and core file checks. `NX_INIT_DONE` prevents repeated configuration load in one process.
+- `modules/common/logging.bat` writes `logs/toolkit_YYYY-MM-DD.log` and `logs/sessions/session_YYYY-MM-DD_HH-MM-SS.log`. Only explicit sanitized messages and stage names are logged. Secrets, passwords, tokens and API session ids are never logged.
+- `modules/common/errors.bat` provides failure logging and cleanup. Cleanup deletes DPAPI files and temporary files and stops only toolkit-started `tftpd64.exe`/`tftpd32.exe` processes.
+- `modules/common/secrets.bat` and `secrets.ps1` use Windows DPAPI. Admin password uses `NETIS_SECRET_FILE` for API compatibility; separate files are used for Wi-Fi (`NETIS_WIFI_SECRET_FILE`), subscription URL (`NETIS_SUB_SECRET_FILE`) and OpenWrt root (`NETIS_ROOT_SECRET_FILE`). Secret values never pass in command-line arguments. `sshpass.bat` decrypts a secret to an ACL-restricted temporary file only for the duration of `sshpass -f`.
+- Root `netis_nx31.bat` requires elevation, shows the menu, resets runtime state between scenarios, displays the result, clears secrets and returns to the menu. It never closes the console after a scenario.
+- Menu items: 1 full complex, 2 Quick Setup + network setup, 3 backup submenu, 4 firmware, 5 OpenWrt LAN 112, 6 OpenWrt Wi-Fi, 7 Russian LuCI, 8 Podkop, 9 diagnostics, 0 exit.
 
-## Router workflow constraints
-- Prerequisites: elevated cmd, Windows 11 with built-in PowerShell 5.1, physical Ethernet cable to router LAN, Windows firewall/AV disabled during flashing then re-enabled, valid router admin password entered interactively (no default `12345678` in scripts), router discovered by gateway (do not assume `192.168.1.1` before detection), PC static IP applied only to selected Ethernet adapter by `add_ip.bat`.
-- OpenWrt chain: root `netis_nx31_full_setup.bat` runs `src/add_ip.bat` -> `src/backup.bat` -> `src/flash_fip_bl2.bat` -> `src/erase_ubi_reboot.bat` -> `src/start_tftpd.bat` -> `src/sysupgrade.bat` -> `src/openwrt_postflash.bat` -> `src/test_http.bat`.
-- Do not reorder steps. `erase_ubi_reboot.bat` erases `ubi`. Recovery needs RESET timing (~10 seconds until LAN indicators blink together a second time) and web upload from `src/Data/`.
-- `flash_fip_bl2.bat` writes `fip.bin` to `FIP` and `bl2.bin` to `spi0.0`.
-- Pre-flash scripts use SSH user `admin` (`CFG_SSH_USER=admin`); `sysupgrade.bat` uses `root` (`CFG_SYSUPGRADE_USER`) without `sshpass`; postflash uses passwordless `root` until the final step sets password `root`.
-- `src/start_tftpd.bat` exists only in `src/`; `src/sysupgrade.bat` runs `sysupgrade -F -n -v` via interactive login shell and kills `tftpd` processes.
-- `src/backup.bat` creates each partition archive on the router (`cat /dev/mtdN | gzip -1 -c > /tmp/<name>`), downloads it to local `.bin.gz` via `scp` with DPAPI `sshpass`, checks the non-empty local file, removes the remote `/tmp` archive, adds SSH keepalive options, and enforces `chcp 866` after `secret.bat`/SSH calls.
+## Stock preflash workflow
+- Stock preflash LAN is fixed internally: `192.168.1.1/24`, DHCP `.100-.249`, lease 720 minutes, PC static `192.168.1.254`, gateway/DNS `192.168.1.1`. User-facing `CFG_LAN_IP` is the target OpenWrt LAN (`192.168.112.1`), not the stock LAN. API `SetLan` uses `CFG_PREFLASH_*` variables.
+- `modules/network/network_setup.bat` implements the decision tree: detect Ethernet/router -> check stock target LAN/subnet -> verify real SSH auth with admin password -> if configured skip Quick Setup/SetLan; otherwise ask consent -> if `N` stop without API call; if `Y` require Reverse API (`CFG_API_READY=1`, module exists, `Check` returns 0), run `QuickSetup` and `SetLan`, wait link/DHCP, verify router and SSH -> assign PC static IP -> verify router, SSH and HTTP/LuCI.
+- Stock SSH user is `admin`; OpenWrt SSH user is `root`. Workflow batch files use CP866 (`chcp 866`) and never restore an arbitrary code page. PowerShell calls are followed by `chcp 866` in batch callers where needed.
+- Reverse API in `resources/api/router_api.ps1` implements `Check`, `QuickSetup`, `SetLan` for the captured Netis NX31 `/ubus` API. Admin password is read from DPAPI (`NETIS_SECRET_FILE`), Wi-Fi password from `NETIS_WIFI_SECRET_FILE`. Session id stays in memory and is never logged. Exit codes: `0` success, `3` API disabled/missing, other nonzero error. `Check` has no router side effects.
+
+## Firmware workflow
+- `modules/firmware/firmware_menu.bat` checks stock connectivity, PC static IP, SSH, `/proc/mtd` compatibility (`FIP`, `spi0.0`, `ubi`), required resource files and a verified backup. It runs:
+  - `flash_fip_bl2.bat` — writes `fip.bin` to `FIP` and `bl2.bin` to `spi0.0`, requires typed `FLASH`;
+  - `erase_ubi.bat` — copies BusyBox to `/tmp/busybox`, requires typed `ERASE`, erases `ubi` and reboots;
+  - `tftp_recovery.bat` — runs `tftpd64` with working directory `resources/`, relative TFTP paths unchanged;
+  - `sysupgrade.bat` — waits passwordless SSH recovery initramfs, uploads sysupgrade image, requires `Y` confirmation, runs `sysupgrade -F -n -v` through interactive login shell and stops toolkit-started tftpd;
+  - waits for OpenWrt boot via DHCP, SSH and HTTP.
+- Standalone firmware mode sets an individual root password. `chain` mode is used by the full complex; postflash sets the password at the end.
+- Full complex mode in `modules/system/full_setup.bat`: network setup -> prompt Wi-Fi/subscription/new root password before destructive stages -> backup -> firmware chain -> postflash -> HTTP check.
+- Do not reorder firmware/postflash steps. Recovery needs RESET timing (~10 seconds until LAN indicators blink together a second time) and manual web upload from `resources/Data/` if automatic recovery fails.
+
+## OpenWrt modules
+- `modules/common/openwrt_remote.ps1` holds shared SSH/DPAPI/remote-script/logging functions. `modules/system/openwrt_actions.ps1` implements actions `postflash`, `lan`, `wifi`, `russian`, `podkop`, `set-root`.
+- `modules/network/lan_setup.bat` sets OpenWrt LAN to `CFG_LAN_IP` (`192.168.112.1`) and DHCP state via UCI, reconnects PC (DHCP or static fallback), verifies SSH/HTTP. WAN is not changed.
+- Wi-Fi configuration deliberately keeps the proven hardcoded mapping `radio0` = 2.4 GHz, `radio1` = 5 GHz and the existing UCI paths/htmode/country values. Do not replace it with dynamic radio detection. Default encryption is `psk2`; `sae-mixed` is allowed by config validation. Disabled bands are not modified. SSID 5 GHz is `<SSID>-5G`.
+- Russian language action checks `apk`/`opkg`, installs `luci-i18n-base-ru` only if needed and verifies actual package presence.
+- Podkop action keeps the verified upstream installer URL, UCI settings, lists, updater script, `/root/sub_link` mode 600, dnsmasq settings and restarts. If Podkop is already present, the installer is skipped. Verification checks UCI `dns_type`, dnsmasq `noresolv`/server `127.0.0.42`, sub_link permissions, dnsmasq process and init script presence. Do not invent UCI parameters or service commands.
+- Postflash order is fixed: DHCP reset -> passwordless root SSH -> LAN 112 -> DHCP/static reconnect -> internet prompt/check -> Russian -> Wi-Fi -> Podkop/updater/dnsmasq -> individual root password -> verify passwordless SSH closed and password login works.
+- No default `root=root` password. Root password is prompted hidden, stored in DPAPI and never written to logs/arguments.
+
+## Backup module
+- `modules/backup/backup.bat` supports stock admin or OpenWrt root auth, checks `/tmp` free space, creates each partition on router (`cat /dev/mtdN | gzip -1 -c > /tmp/<name>`), downloads via SCP, verifies non-empty, removes remote temporary file and builds:
+  `backups/Netis_NX31_YYYY-MM-DD_HH-MM-SS/` containing six `mtd*.bin.gz`, `backup.tar.gz` and `backup_info.txt` (sizes + SHA-256). Old backups are never deleted automatically.
+- `modules/backup/backup_archive.ps1` creates tar.gz without external `tar` and verifies gzip, tar contents and hashes. `verify_backup.bat latest` also accepts legacy `src/Backup` files when present.
+- `modules/backup/restore.bat` restores one explicitly selected partition, requires typed `RESTORE`, verifies local gzip, uploads, decompresses, checks partition exists in `/proc/mtd`, runs `mtd write` and `sync`, cleans remote files, does not reboot. Restoring `ubi` from a running system is forbidden.
 
 ## File handling and consistency
-- Preserve CRLF line endings. Do not normalize encodings.
-- All batch files use the `.bat` extension and are CP866 without BOM with `chcp 866` (including `src/tftpd/tftpd64.bat`). Root `config.bat` is CP866 without BOM with Russian comments. `.ps1` files are UTF-8 with BOM. README files and `AGENTS.md` are Russian UTF-8.
-- There is a single copy of every script in `src/`; no duplicate workflow folders.
-- Keep `src/Data/` and `src/Backup/` contents. OpenWrt backup filenames: `mtd0_spi0.0`..`mtd5_ubi` (6 partitions). OpenWrt sysupgrade filename is `openwrt-mediatek-filogic-netis_nx31-squashfs-sysupgrade.itb`.
-- All workflow batch scripts use `.bat`; `src/tftpd/tftpd64.bat` remains as a tftpd firewall helper. `!readme.txt` was migrated into `README.md` and removed. Trust scripts over docs if they conflict.
+- All `.bat` files: `.bat`, CP866 without BOM, `chcp 866`, CRLF. `resources/tftpd/tftpd64.bat` remains the firewall helper.
+- `.ps1` files: UTF-8 with BOM, CRLF. README/AGENTS/docs: UTF-8.
+- Preserve `resources/Data/` binaries and `resources/OpenSSH/` binaries. Sysupgrade filename is `openwrt-mediatek-filogic-netis_nx31-squashfs-sysupgrade.itb`. OpenWrt backup filenames are `mtd0_spi0.0`..`mtd5_ubi`.
+- There is one copy of each script; old `src/` workflow duplicates were removed. Trust scripts over docs if they conflict.
 
 ## Verification
-No build, lint, test, package manifest, CI, or git metadata. Validate with static audits only: PowerShell AST parse, helper-function tests, encoding/BOM/CRLF/CP866 byte checks, grep for obsolete paths/hardcoded credentials/WMIC/legacy files, inspection of root `netis_nx31_full_setup.bat` paths and chain order, config load via `cmd /c call config.bat`, and checks that `src/` resources resolve. Report that Windows/router testing was not performed.
+No build, lint, CI or test manifest. Validate statically: PowerShell AST parse (`pwsh` available), helper tests for config/tar/gzip, CP866/BOM/CRLF checks, batch labels and call paths, config variable map, grep for obsolete paths/plaintext secrets/`root=root`/WMIC, menu call graph and resource resolution. Report that Windows/router testing was not performed unless actually run on Windows 11 and Netis NX31.
